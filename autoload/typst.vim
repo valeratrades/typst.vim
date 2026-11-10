@@ -1,32 +1,57 @@
 let s:JobStart = function(has('nvim') ? 'jobstart' : 'job_start')
 let s:JobStop  = function(has('nvim') ? 'jobstop'  : 'job_stop')
 
+let s:root = expand('<sfile>:p:h:h')
+
 augroup WatchEmu
     autocmd!
 augroup END
 
+" git-style: `error:` says what broke, each `hint:` what to do about it
+function! s:Fail(error, hints) abort
+    echohl ErrorMsg | echom 'error: Watch: ' . a:error | echohl None
+    for l:hint in a:hints | echom 'hint: ' . l:hint | endfor
+endfunction
+
+function! s:Need(cmd, why, hints) abort
+    let l:exe = split(a:cmd)[0]
+    if executable(l:exe) | return v:true | endif
+    call s:Fail(printf('`%s` is not on $PATH, and is needed to %s', l:exe, a:why), a:hints)
+    return v:false
+endfunction
+
 function! typst#Watch(...) abort
     let l:src = expand('%:p')
-    if empty(l:src) | echoerr 'Watch: buffer has no file' | return | endif
-    let l:out = s:OutputPath(l:src)              " '' when output_to_tmp is off
+    if empty(l:src) | return s:Fail('buffer has no file on disk', ['write it first: `:w <path>`']) | endif
     if &filetype ==# 'typst'
-        let l:plan = s:TypstPlan(a:000, l:src, l:out)
+        if !s:Need(g:typst_cmd, 'compile typst', ['install typst: https://github.com/typst/typst#installation',
+            \ 'or point g:typst_cmd at an existing binary']) | return | endif
+        let l:plan = s:TypstPlan(a:000, l:src, s:OutputPath(l:src, 'pdf'))
     elseif &filetype ==# 'markdown'
-        let l:plan = s:PandocPlan(a:000, l:src, l:out)
+        let l:pandoc_ok = s:Need(g:typst_pandoc_cmd, 'convert markdown to html', ['install pandoc: https://pandoc.org/installing.html',
+            \ 'or point g:typst_pandoc_cmd at an existing binary'])
+        let l:opener_ok = s:Need(s:SystemOpener(), 'open the rendered html in your browser',
+            \ ['install xdg-utils, and make sure `xdg-mime query default text/html` names your browser'])
+        if !(l:pandoc_ok && l:opener_ok) | return | endif
+        let l:plan = s:PandocPlan(a:000, l:src, s:OutputPath(l:src, 'html'))
     else
-        echoerr 'Watch: unsupported filetype ' . &filetype | return
+        return s:Fail(printf('filetype `%s` is not supported', &filetype), ['`:Watch` renders typst and markdown buffers only'])
     endif
     call s:StartWatch(l:plan)
 endfunction
 
-function! s:OutputPath(src) abort
+function! s:SystemOpener() abort
+    return has('win32') ? 'start' : has('mac') ? 'open' : 'xdg-open'
+endfunction
+
+function! s:OutputPath(src, ext) abort
     if !g:typst_output_to_tmp | return '' | endif
     let l:home = expand('$HOME')
     let l:rel = a:src =~# '^' . l:home
             \ ? substitute(a:src, '^' . l:home . '/', '', '')
             \ : a:src
     let l:rel = substitute(l:rel, '\.\(typ\|typst\|md\|markdown\)$', '', '')
-    let l:out = '/tmp/typst_out/' . l:rel . '.pdf'
+    let l:out = '/tmp/typst_out/' . l:rel . '.' . a:ext
     call mkdir(fnamemodify(l:out, ':h'), 'p')
     return l:out
 endfunction
@@ -41,10 +66,9 @@ function! s:TypstPlan(args, src, out) abort
 endfunction
 
 function! s:PandocPlan(args, src, out) abort
-    " pandoc has no default file output -> always need an explicit -o target.
-    let l:out = empty(a:out) ? expand('%:p:r') . '.pdf' : a:out
-    " shortcut: pandoc <3.8 typst template emits `font: ()`, which typst >=0.14 rejects; drop mainfont once pandoc is bumped
-    let l:argv = [g:typst_pandoc_cmd, '--pdf-engine=' . g:typst_cmd, "-V mainfont='Libertinus Serif'"]
+    let l:out = empty(a:out) ? fnamemodify(a:src, ':r') . '.html' : a:out
+    let l:argv = [g:typst_pandoc_cmd, '--standalone', '--embed-resources', '--mathml',
+        \ "--lua-filter='" . s:root . "/pandoc/mermaid.lua'", "--include-in-header='" . s:root . "/pandoc/live.html'"]
         \ + a:args + ["'" . a:src . "'", '-o', "'" . l:out . "'"]
     " cwd: pandoc resolves relative image paths against it
     return {'argv': l:argv, 'native': v:false, 'src': a:src, 'out': l:out, 'cwd': fnamemodify(a:src, ':h')}
@@ -69,7 +93,7 @@ function! s:StopWatch() abort
     autocmd! WatchEmu * <buffer>
 endfunction
 
-" transient one-shot; NOT stored in b:typst_watcher. Its stderr is not in `--diagnostic-format short`, so it lands in quickfix verbatim.
+" transient one-shot; NOT stored in b:typst_watcher
 function! s:RunOnce(plan, open_viewer) abort
     let l:stderr = []
     let l:OnStderr = {_, data, ... -> extend(l:stderr, has('nvim') ? data : split(data, "\n"))}
@@ -83,17 +107,21 @@ endfunction
 " pandoc's stderr isn't `file:line:col`, so quickfix gets it verbatim
 function! s:OnceExited(plan, open_viewer, stderr, status) abort
     let l:src = a:plan.src
-    call setqflist(map(filter(copy(a:stderr), '!empty(v:val)'), '{"filename": l:src, "text": v:val}'))
+    let l:lines = filter(copy(a:stderr), '!empty(v:val)')
+    call setqflist(map(copy(l:lines), '{"filename": l:src, "text": v:val}'))
     if g:typst_auto_open_quickfix
         execute a:status == 0 ? 'cclose' : 'copen | wincmd p'
     endif
-    if a:status == 0 && a:open_viewer | call s:OpenViewer(a:plan.out) | endif
-endfunction
-
-function! s:OpenViewer(out) abort
-    let l:viewer = !empty(g:typst_pdf_viewer) ? g:typst_pdf_viewer
-                \ : has('win32') ? 'start' : has('mac') ? 'open' : 'xdg-open'
-    call s:JobStart(s:Wrap([l:viewer, '"' . a:out . '"']), {})
+    if a:status != 0
+        call s:Fail(printf('rendering %s failed (`%s` exited %d)', fnamemodify(l:src, ':t'), g:typst_pandoc_cmd, a:status),
+            \ ['full output: `:copen`'])
+        return
+    endif
+    " polled by live.html: a file:// page can't fetch() itself, but can still load a sibling <script>
+    call writefile(['window.__watch_stamp = "' . reltimestr(reltime()) . '"'], a:plan.out . '.stamp.js')
+    if a:open_viewer
+        call s:JobStart(s:Wrap([s:SystemOpener(), "'" . a:plan.out . "'"]), {})
+    endif
 endfunction
 
 function! s:StartWatch(plan) abort

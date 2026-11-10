@@ -113,7 +113,8 @@ call plug#end()
 ### Commands
 
 - `:Watch`:
-    Watches your document and recompiles on change; also opens the document with your default pdf viewer.
+    Watches your document and recompiles on change; also opens the result once.
+    typst -> pdf in `g:typst_pdf_viewer`. markdown (needs `pandoc`) -> self-contained html in your browser, which reloads itself on every save; ```mermaid blocks render in-page via mermaid.js from a CDN.
 
 ### Scripting
 
