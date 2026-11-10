@@ -112,7 +112,7 @@ call plug#end()
 
 ### Commands
 
-- `:TypstWatch`:
+- `:Watch`:
     Watches your document and recompiles on change; also opens the document with your default pdf viewer.
 
 ### Scripting

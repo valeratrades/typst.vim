@@ -1,20 +1,20 @@
 let s:JobStart = function(has('nvim') ? 'jobstart' : 'job_start')
 let s:JobStop  = function(has('nvim') ? 'jobstop'  : 'job_stop')
 
-augroup TypstWatchEmu
+augroup WatchEmu
     autocmd!
 augroup END
 
-function! typst#TypstWatch(...) abort
+function! typst#Watch(...) abort
     let l:src = expand('%:p')
-    if empty(l:src) | echoerr 'TypstWatch: buffer has no file' | return | endif
+    if empty(l:src) | echoerr 'Watch: buffer has no file' | return | endif
     let l:out = s:OutputPath(l:src)              " '' when output_to_tmp is off
     if &filetype ==# 'typst'
         let l:plan = s:TypstPlan(a:000, l:src, l:out)
     elseif &filetype ==# 'markdown'
         let l:plan = s:PandocPlan(a:000, l:src, l:out)
     else
-        echoerr 'TypstWatch: unsupported filetype ' . &filetype | return
+        echoerr 'Watch: unsupported filetype ' . &filetype | return
     endif
     call s:StartWatch(l:plan)
 endfunction
@@ -43,8 +43,11 @@ endfunction
 function! s:PandocPlan(args, src, out) abort
     " pandoc has no default file output -> always need an explicit -o target.
     let l:out = empty(a:out) ? expand('%:p:r') . '.pdf' : a:out
-    let l:argv = [g:typst_pandoc_cmd] + a:args + ["'" . a:src . "'", '-o', '"' . l:out . '"']
-    return {'argv': l:argv, 'native': v:false, 'out': l:out}
+    " shortcut: pandoc <3.8 typst template emits `font: ()`, which typst >=0.14 rejects; drop mainfont once pandoc is bumped
+    let l:argv = [g:typst_pandoc_cmd, '--pdf-engine=' . g:typst_cmd, "-V mainfont='Libertinus Serif'"]
+        \ + a:args + ["'" . a:src . "'", '-o', "'" . l:out . "'"]
+    " cwd: pandoc resolves relative image paths against it
+    return {'argv': l:argv, 'native': v:false, 'src': a:src, 'out': l:out, 'cwd': fnamemodify(a:src, ':h')}
 endfunction
 
 function! s:JobOpts() abort
@@ -63,11 +66,28 @@ function! s:StopWatch() abort
         try | call s:JobStop(b:typst_watcher) | catch | endtry
         unlet b:typst_watcher
     endif
-    autocmd! TypstWatchEmu * <buffer>
+    autocmd! WatchEmu * <buffer>
 endfunction
 
-function! s:RunOnce(plan) abort         " transient one-shot; NOT stored in b:typst_watcher
-    call s:JobStart(s:Wrap(a:plan.argv), s:JobOpts())
+" transient one-shot; NOT stored in b:typst_watcher. Its stderr is not in `--diagnostic-format short`, so it lands in quickfix verbatim.
+function! s:RunOnce(plan, open_viewer) abort
+    let l:stderr = []
+    let l:OnStderr = {_, data, ... -> extend(l:stderr, has('nvim') ? data : split(data, "\n"))}
+    let l:OnExit = {_, status, ... -> s:OnceExited(a:plan, a:open_viewer, l:stderr, status)}
+    let l:opts = has('nvim')
+        \ ? {'cwd': a:plan.cwd, 'on_stderr': l:OnStderr, 'on_exit': l:OnExit}
+        \ : {'cwd': a:plan.cwd, 'err_mode': 'raw', 'err_cb': l:OnStderr, 'exit_cb': l:OnExit}
+    call s:JobStart(s:Wrap(a:plan.argv), l:opts)
+endfunction
+
+" pandoc's stderr isn't `file:line:col`, so quickfix gets it verbatim
+function! s:OnceExited(plan, open_viewer, stderr, status) abort
+    let l:src = a:plan.src
+    call setqflist(map(filter(copy(a:stderr), '!empty(v:val)'), '{"filename": l:src, "text": v:val}'))
+    if g:typst_auto_open_quickfix
+        execute a:status == 0 ? 'cclose' : 'copen | wincmd p'
+    endif
+    if a:status == 0 && a:open_viewer | call s:OpenViewer(a:plan.out) | endif
 endfunction
 
 function! s:OpenViewer(out) abort
@@ -81,12 +101,11 @@ function! s:StartWatch(plan) abort
     if a:plan.native
         let b:typst_watcher = s:JobStart(s:Wrap(a:plan.argv), s:JobOpts())
     else
-        call s:RunOnce(a:plan)          " compile now
-        call s:OpenViewer(a:plan.out)   " launch viewer once
-        execute printf('autocmd TypstWatchEmu BufWritePost <buffer=%d> call s:RunOnce(%s)',
+        call s:RunOnce(a:plan, v:true)
+        execute printf('autocmd WatchEmu BufWritePost <buffer=%d> call s:RunOnce(%s, v:false)',
                      \ bufnr('%'), string(a:plan))
     endif
-    echo 'Typst watch started'
+    echo 'Watch started'
 endfunction
 
 " Callback function for job exit

@@ -47,7 +47,7 @@ endif
 
 setlocal suffixesadd=.typ
 
-command! -nargs=* -buffer TypstWatch call typst#TypstWatch(<f-args>)
+command! -nargs=* -buffer Watch call typst#Watch(<f-args>)
 
 command! -buffer Toc call typst#Toc('vertical')
 command! -buffer Toch call typst#Toc('horizontal')
