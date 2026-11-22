@@ -3,6 +3,9 @@ let s:JobStop  = function(has('nvim') ? 'jobstop'  : 'job_stop')
 
 let s:root = expand('<sfile>:p:h:h')
 
+" the plugin's ftplugin bails on `b:did_ftplugin` when nvim's runtime one ran first, never reaching its init
+call typst#options#init()
+
 augroup WatchEmu
     autocmd!
 augroup END
