@@ -96,6 +96,23 @@ function! s:StopWatch() abort
     autocmd! WatchEmu * <buffer>
 endfunction
 
+" `typst watch` recompiles and reloads the viewer on any rewrite, even with identical bytes
+function! s:SkipUnchangedWrites() abort
+    execute printf('autocmd WatchEmu BufWriteCmd <buffer=%d> ++nested call s:WriteIfModified()', bufnr('%'))
+endfunction
+
+function! s:WriteIfModified() abort
+    let l:target = expand('<afile>:p')
+    if !&modified && l:target ==# expand('%:p') && filereadable(l:target) | return | endif
+    " ++nested: the real write below must still fire the user's BufWritePre/Post, but not re-enter here
+    execute printf('autocmd! WatchEmu BufWriteCmd <buffer=%d>', bufnr('%'))
+    try
+        execute 'write' . (v:cmdbang ? '!' : '') . ' ' . fnameescape(l:target)
+    finally
+        call s:SkipUnchangedWrites()
+    endtry
+endfunction
+
 " transient one-shot; NOT stored in b:typst_watcher
 function! s:RunOnce(plan, open_viewer) abort
     let l:stderr = []
@@ -136,6 +153,7 @@ function! s:StartWatch(plan) abort
         execute printf('autocmd WatchEmu BufWritePost <buffer=%d> call s:RunOnce(%s, v:false)',
                      \ bufnr('%'), string(a:plan))
     endif
+    if g:typst_watch_skip_unchanged | call s:SkipUnchangedWrites() | endif
     echo 'Watch started'
 endfunction
 

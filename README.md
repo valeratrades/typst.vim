@@ -109,6 +109,9 @@ call plug#end()
 - `g:typst_html`:
     Enable the `html` feature for compilation (adds `--features html` to typst commands).
     *Default:* `0`
+- `g:typst_watch_skip_unchanged`:
+    While `:Watch` runs, `:w` on an unmodified buffer doesn't touch the file, so nothing recompiles.
+    *Default:* `1`
 
 ### Commands
 
