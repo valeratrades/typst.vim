@@ -1,5 +1,5 @@
-" Only do this when not done yet for this buffer
-if exists("b:did_ftplugin") | finish | endif
+if exists("b:did_typst_vim_ftplugin") | finish | endif " own guard: nvim's runtime ftplugin/typst.vim sources first and sets b:did_ftplugin
+let b:did_typst_vim_ftplugin = 1
 let b:did_ftplugin = 1
 
 let s:cpo_orig = &cpo
