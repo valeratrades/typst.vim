@@ -61,6 +61,12 @@ endfunction
 
 function! s:TypstPlan(args, src, out) abort
     let l:argv = [g:typst_cmd, 'watch'] + a:args + ['--diagnostic-format', 'short']
+    let l:git = finddir('.git', fnamemodify(a:src, ':h') . ';')
+    if empty(l:git) | let l:git = findfile('.git', fnamemodify(a:src, ':h') . ';') | endif " worktrees have a .git file
+    " root-absolute `/x.typ` imports resolve against the repo, as they do under tinymist
+    if index(a:args, '--root') < 0 && !empty(l:git)
+        let l:argv += ['--root', "'" . fnamemodify(substitute(fnamemodify(l:git, ':p'), '/$', '', ''), ':h') . "'"]
+    endif
     if g:typst_html | let l:argv += ['--features', 'html'] | endif
     let l:argv += ["'" . a:src . "'"]
     if !empty(a:out) | let l:argv += ['"' . a:out . '"'] | endif
