@@ -117,6 +117,7 @@ call plug#end()
 
 - `:Watch`:
     Watches your document and recompiles on change; also opens the result once.
+    A typst `:Watch` is recorded in `g:TypstWatched`, so a session saved with `sessionoptions+=globals` resumes it (without opening another viewer) on entering the file, as long as a process still has the pdf in its argv, i.e. its viewer is still open.
     typst -> pdf in `g:typst_pdf_viewer`. markdown (needs `pandoc`) -> self-contained html in your browser, which reloads itself on every save; ```mermaid blocks render in-page via mermaid.js from a CDN.
 
 ### Scripting

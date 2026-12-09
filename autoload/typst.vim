@@ -10,6 +10,8 @@ augroup WatchEmu
     autocmd!
 augroup END
 
+let s:jobs = {} " src -> `typst watch` job; outlives its buffer, so a later :Watch of the same file replaces it rather than doubling it
+
 " git-style: `error:` says what broke, each `hint:` what to do about it
 function! s:Fail(error, hints) abort
     echohl ErrorMsg | echom 'error: Watch: ' . a:error | echohl None
@@ -24,23 +26,60 @@ function! s:Need(cmd, why, hints) abort
 endfunction
 
 function! typst#Watch(...) abort
+    call s:Watch(a:000, v:true)
+endfunction
+
+" mksession persists only capitalized String/Number globals, hence JSON
+function! s:Watched() abort
+    return json_decode(get(g:, 'TypstWatched', '{}'))
+endfunction
+
+function! s:SetWatched(watched) abort
+    let g:TypstWatched = json_encode(a:watched)
+endfunction
+
+" a session's `typst watch` dies with nvim, its viewer doesn't
+function! typst#Resume() abort
+    let l:src = expand('%:p')
+    let l:watched = s:Watched()
+    if !has_key(l:watched, l:src) || has_key(s:jobs, l:src) | return | endif
+    let l:pdf = s:OutputPath(l:src, 'pdf')
+    if s:ViewerOpen(empty(l:pdf) ? fnamemodify(l:src, ':r') . '.pdf' : l:pdf)
+        call s:Watch(l:watched[l:src], v:false)
+    else
+        call remove(l:watched, l:src)
+        call s:SetWatched(l:watched)
+    endif
+endfunction
+
+" xdg-open exits once it hands off, leaving no handle on the viewer; a pdf viewer keeps the file in its argv
+function! s:ViewerOpen(pdf) abort
+    for l:args in systemlist('ps -Ao args=')
+        if stridx(' ' . l:args . ' ', ' ' . a:pdf . ' ') >= 0 && index(split(l:args), 'watch') < 0 " `typst watch` names the pdf too
+            return v:true
+        endif
+    endfor
+    return v:false
+endfunction
+
+function! s:Watch(args, open) abort
     let l:src = expand('%:p')
     if empty(l:src) | return s:Fail('buffer has no file on disk', ['write it first: `:w <path>`']) | endif
     if &filetype ==# 'typst'
         if !s:Need(g:typst_cmd, 'compile typst', ['install typst: https://github.com/typst/typst#installation',
             \ 'or point g:typst_cmd at an existing binary']) | return | endif
-        let l:plan = s:TypstPlan(a:000, l:src, s:OutputPath(l:src, 'pdf'))
+        let l:plan = s:TypstPlan(a:args, l:src, s:OutputPath(l:src, 'pdf'), a:open)
     elseif &filetype ==# 'markdown'
         let l:pandoc_ok = s:Need(g:typst_pandoc_cmd, 'convert markdown to html', ['install pandoc: https://pandoc.org/installing.html',
             \ 'or point g:typst_pandoc_cmd at an existing binary'])
         let l:opener_ok = s:Need(s:SystemOpener(), 'open the rendered html in your browser',
             \ ['install xdg-utils, and make sure `xdg-mime query default text/html` names your browser'])
         if !(l:pandoc_ok && l:opener_ok) | return | endif
-        let l:plan = s:PandocPlan(a:000, l:src, s:OutputPath(l:src, 'html'))
+        let l:plan = s:PandocPlan(a:args, l:src, s:OutputPath(l:src, 'html'))
     else
         return s:Fail(printf('filetype `%s` is not supported', &filetype), ['`:Watch` renders typst and markdown buffers only'])
     endif
-    call s:StartWatch(l:plan)
+    call s:StartWatch(l:plan, a:open)
 endfunction
 
 function! s:SystemOpener() abort
@@ -59,7 +98,7 @@ function! s:OutputPath(src, ext) abort
     return l:out
 endfunction
 
-function! s:TypstPlan(args, src, out) abort
+function! s:TypstPlan(args, src, out, open) abort
     let l:argv = [g:typst_cmd, 'watch'] + a:args + ['--diagnostic-format', 'short']
     let l:git = finddir('.git', fnamemodify(a:src, ':h') . ';')
     if empty(l:git) | let l:git = findfile('.git', fnamemodify(a:src, ':h') . ';') | endif " worktrees have a .git file
@@ -70,8 +109,8 @@ function! s:TypstPlan(args, src, out) abort
     if g:typst_html | let l:argv += ['--features', 'html'] | endif
     let l:argv += ["'" . a:src . "'"]
     if !empty(a:out) | let l:argv += ['"' . a:out . '"'] | endif
-    let l:argv += empty(g:typst_pdf_viewer) ? ['--open'] : ['--open', g:typst_pdf_viewer]
-    return {'argv': l:argv, 'native': v:true, 'out': a:out}
+    if a:open | let l:argv += empty(g:typst_pdf_viewer) ? ['--open'] : ['--open', g:typst_pdf_viewer] | endif
+    return {'argv': l:argv, 'native': v:true, 'src': a:src, 'args': a:args}
 endfunction
 
 function! s:PandocPlan(args, src, out) abort
@@ -83,10 +122,11 @@ function! s:PandocPlan(args, src, out) abort
     return {'argv': l:argv, 'native': v:false, 'src': a:src, 'out': l:out, 'cwd': fnamemodify(a:src, ':h')}
 endfunction
 
-function! s:JobOpts() abort
+function! s:JobOpts(src) abort
+    let l:OnExit = {job, ... -> get(s:jobs, a:src, v:null) is job ? remove(s:jobs, a:src) : 0}
     return has('nvim')
-        \ ? {'on_stderr': 'typst#TypstWatcherCb'}
-        \ : {'err_mode': 'raw', 'err_cb': 'typst#TypstWatcherCb'}
+        \ ? {'on_stderr': 'typst#TypstWatcherCb', 'on_exit': l:OnExit}
+        \ : {'err_mode': 'raw', 'err_cb': 'typst#TypstWatcherCb', 'exit_cb': l:OnExit}
 endfunction
 
 function! s:Wrap(argv) abort
@@ -94,11 +134,8 @@ function! s:Wrap(argv) abort
     return has('win32') ? 'cmd /s /c "' . l:cmd . '"' : 'sh -c "' . l:cmd . '"'
 endfunction
 
-function! s:StopWatch() abort
-    if exists('b:typst_watcher')
-        try | call s:JobStop(b:typst_watcher) | catch | endtry
-        unlet b:typst_watcher
-    endif
+function! s:StopWatch(src) abort
+    if has_key(s:jobs, a:src) | call s:JobStop(remove(s:jobs, a:src)) | endif
     autocmd! WatchEmu * <buffer>
 endfunction
 
@@ -150,17 +187,20 @@ function! s:OnceExited(plan, open_viewer, stderr, status) abort
     endif
 endfunction
 
-function! s:StartWatch(plan) abort
-    call s:StopWatch()
+function! s:StartWatch(plan, open) abort
+    call s:StopWatch(a:plan.src)
     if a:plan.native
-        let b:typst_watcher = s:JobStart(s:Wrap(a:plan.argv), s:JobOpts())
+        let s:jobs[a:plan.src] = s:JobStart(s:Wrap(a:plan.argv), s:JobOpts(a:plan.src))
+        let l:watched = s:Watched()
+        let l:watched[a:plan.src] = a:plan.args
+        call s:SetWatched(l:watched)
     else
-        call s:RunOnce(a:plan, v:true)
+        call s:RunOnce(a:plan, a:open)
         execute printf('autocmd WatchEmu BufWritePost <buffer=%d> call s:RunOnce(%s, v:false)',
                      \ bufnr('%'), string(a:plan))
     endif
     if g:typst_watch_skip_unchanged | call s:SkipUnchangedWrites() | endif
-    echo 'Watch started'
+    echo a:open ? 'Watch started' : 'Watch resumed'
 endfunction
 
 " Callback function for job exit

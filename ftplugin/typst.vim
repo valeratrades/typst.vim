@@ -49,6 +49,11 @@ setlocal suffixesadd=.typ
 
 command! -nargs=* -buffer Watch call typst#Watch(<f-args>)
 
+augroup typst_watch_resume
+    autocmd! * <buffer>
+    autocmd BufEnter <buffer> call typst#Resume()
+augroup END
+
 command! -buffer Toc call typst#Toc('vertical')
 command! -buffer Toch call typst#Toc('horizontal')
 command! -buffer Tocv call typst#Toc('vertical')
